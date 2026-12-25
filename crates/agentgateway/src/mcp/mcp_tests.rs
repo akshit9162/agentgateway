@@ -10589,6 +10589,74 @@ async fn mcp_guardrails_mutated_resource_read_reaches_upstream() {
 	assert!(text.contains("Business Intelligence Memo"));
 }
 
+// Regression for https://github.com/agentgateway/agentgateway/issues/5116.
+#[tokio::test]
+#[allow(deprecated)] // Intentionally exercises the legacy resources/subscribe protocol.
+async fn mcp_guardrails_request_phase_runs_for_subscribe_unsubscribe_and_complete() {
+	use protos::ext_mcp::authorization_error::Code;
+
+	use crate::test_helpers::extmcpmock::{closure_mock, pass_response, reject_request};
+
+	let extmcp_mock = closure_mock(
+		|req| reject_request(Code::PermissionDenied, format!("{} denied", req.method)),
+		|_| pass_response(),
+	)
+	.spawn()
+	.await;
+	let methods = [
+		"resources/subscribe",
+		"resources/unsubscribe",
+		"completion/complete",
+	]
+	.into_iter()
+	.map(|m| (m.to_string(), guardrails::Phase::Full))
+	.collect();
+	let mock = mock_streamable_http_server(true).await;
+	let (_bind, io) = setup_proxy_policies(
+		&mock,
+		true,
+		false,
+		vec![guardrails_test_support::policy_with(
+			extmcp_mock.address,
+			guardrails::FailureMode::FailClosed,
+			methods,
+			Default::default(),
+		)],
+	)
+	.await;
+	let client = mcp_streamable_client(io).await;
+
+	let err = client
+		.subscribe(rmcp::model::SubscribeRequestParams::new("memo://insights"))
+		.await
+		.expect_err("the guardrail rejects resources/subscribe");
+	assert!(
+		err.to_string().contains("resources/subscribe denied"),
+		"{err}"
+	);
+	let err = client
+		.unsubscribe(rmcp::model::UnsubscribeRequestParams::new(
+			"memo://insights",
+		))
+		.await
+		.expect_err("the guardrail rejects resources/unsubscribe");
+	assert!(
+		err.to_string().contains("resources/unsubscribe denied"),
+		"{err}"
+	);
+	let err = client
+		.complete(rmcp::model::CompleteRequestParams::new(
+			rmcp::model::Reference::for_resource("memo://insights"),
+			rmcp::model::ArgumentInfo::new("q", "a"),
+		))
+		.await
+		.expect_err("the guardrail rejects completion/complete");
+	assert!(
+		err.to_string().contains("completion/complete denied"),
+		"{err}"
+	);
+}
+
 // Regression for https://github.com/agentgateway/agentgateway/issues/3357.
 #[tokio::test]
 async fn modern_multi_target_resolve_propagates_meta() {
