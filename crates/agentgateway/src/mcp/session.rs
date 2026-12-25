@@ -767,15 +767,47 @@ impl Session {
 					ClientRequest::SubscribeRequest(sr) => {
 						let uri = sr.params.uri.clone();
 						let (service_name, original_uri) = self.relay.parse_resource_uri(&uri)?;
-						self.authorize_resource_request(service_name, &original_uri, &method, &log, &cel)?;
-						sr.params.uri = original_uri;
+						log.non_atomic_mutate(|l| {
+							l.set_resource(service_name.to_string(), original_uri.to_string());
+						});
+						sr.params.uri = original_uri.clone();
+						Box::pin(self.authorize_with_ctx(
+							service_name,
+							&method,
+							&mut sr.params,
+							&mut sr.extensions,
+							&mut ctx,
+							rbac::ResourceType::Resource(rbac::ResourceId::new(
+								service_name.to_string(),
+								original_uri,
+							)),
+							"resource",
+							&uri,
+						))
+						.await?;
 						Box::pin(self.relay.send_single(r, ctx, service_name, None)).await
 					},
 					ClientRequest::UnsubscribeRequest(ur) => {
 						let uri = ur.params.uri.clone();
 						let (service_name, original_uri) = self.relay.parse_resource_uri(&uri)?;
-						self.authorize_resource_request(service_name, &original_uri, &method, &log, &cel)?;
-						ur.params.uri = original_uri;
+						log.non_atomic_mutate(|l| {
+							l.set_resource(service_name.to_string(), original_uri.to_string());
+						});
+						ur.params.uri = original_uri.clone();
+						Box::pin(self.authorize_with_ctx(
+							service_name,
+							&method,
+							&mut ur.params,
+							&mut ur.extensions,
+							&mut ctx,
+							rbac::ResourceType::Resource(rbac::ResourceId::new(
+								service_name.to_string(),
+								original_uri,
+							)),
+							"resource",
+							&uri,
+						))
+						.await?;
 						Box::pin(self.relay.send_single(r, ctx, service_name, None)).await
 					},
 
@@ -910,6 +942,14 @@ impl Session {
 							))
 							.await?;
 							cr.params.r#ref = Reference::for_prompt(prompt_name.to_string());
+							Box::pin(self.relay.maybe_run_guardrails_call_request(
+								&service_name,
+								&method,
+								&mut cr.params,
+								&mut cr.extensions,
+								&mut ctx,
+							))
+							.await?;
 							Box::pin(self.relay.send_single(r, ctx, &service_name, None)).await
 						},
 						Reference::Resource(resource) => {
@@ -917,6 +957,14 @@ impl Session {
 							let (service_name, original_uri) = self.relay.parse_resource_uri(&uri)?;
 							self.authorize_resource_request(service_name, &original_uri, &method, &log, &cel)?;
 							cr.params.r#ref = Reference::for_resource(original_uri);
+							Box::pin(self.relay.maybe_run_guardrails_call_request(
+								service_name,
+								&method,
+								&mut cr.params,
+								&mut cr.extensions,
+								&mut ctx,
+							))
+							.await?;
 							Box::pin(self.relay.send_single(r, ctx, service_name, None)).await
 						},
 						_ => Err(UpstreamError::InvalidMethod(method.to_string())),
